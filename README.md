@@ -19,7 +19,11 @@ An Omarchy shell bar widget that monitors only the docker-compose stacks you pic
   plain `docker compose` run would.
 - **Check updates** (circular-arrow button) compares each service's local image digest with the registry
   (`docker buildx imagetools inspect`). Digest-pinned images and locally built services
-  are reported but never updated.
+  are reported but never updated, and pinned images are listed as not checked.
+- The check also looks for a **new major version** when the tag is a plain version number: for
+  `v3` it tries `v4`, `v5` and so on until one doesn't exist. This is information only. It doesn't
+  light the dot, and **Update** never installs it: read the release notes, then change the tag
+  in your compose or `.env` file yourself. Tags like `latest` or `14-alpine`, and pinned images, are skipped.
 - **Update** (download-arrow button) appears when updates exist: runs `docker compose pull --ignore-buildable`,
   then `docker compose up -d` for the services that are currently running. Of those, only
   containers whose image or config changed are recreated. Stopped services stay stopped (unless a

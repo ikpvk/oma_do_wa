@@ -232,6 +232,8 @@ class CheckTest(StateTestCase):
             (has("image", "inspect", "nginx:latest"), (0, '["nginx@sha256:new"]', "")),
             (has("image", "inspect", "postgres:16"), (0, '["postgres@sha256:old"]', "")),
             (has("image", "inspect", "alpine:3"), (1, "", "No such image")),
+            (has("imagetools", "postgres:17"), (1, "", "ERROR: postgres:17: not found")),
+            (has("imagetools", "postgres:18"), (1, "", "ERROR: postgres:18: not found")),
             (has("imagetools"), (0, "sha256:new\n", "")),
         ])
         with mock.patch.object(compose, "run", fake):
@@ -241,6 +243,57 @@ class CheckTest(StateTestCase):
                                     "stale": "update", "missing": "update"})
         self.assertEqual(result["check"]["updates"], 2)
         self.assertIn(path, compose.load_state()["checks"])
+
+
+class NewerMajorTest(unittest.TestCase):
+    NOT_FOUND = (1, "", "ERROR: not found")
+
+    def lookup(self, image, rules):
+        fake = FakeDocker(rules)
+        with mock.patch.object(compose, "run", fake):
+            return compose.newer_major(image), fake
+
+    def image_json(self, version):
+        config = {"config": {"Labels": {"org.opencontainers.image.version": version}}}
+        return (0, json.dumps({"linux/amd64": config}), "")
+
+    def test_reports_newest_major_with_exact_version(self):
+        for tag in ("v3", "v3.4.3"):
+            major, _ = self.lookup("ghcr.io/a/app:" + tag, [
+                (has("ghcr.io/a/app:v5", "{{json .Image}}"), self.image_json("v5.0.1")),
+                (has("ghcr.io/a/app:v4"), (0, "sha256:4", "")),
+                (has("ghcr.io/a/app:v5"), (0, "sha256:5", "")),
+                (has("ghcr.io/a/app:v6"), self.NOT_FOUND),
+                (has("ghcr.io/a/app:v7"), self.NOT_FOUND),
+            ])
+            self.assertEqual(major, "v5.0.1")
+
+    def test_ignores_label_that_disagrees_with_tag(self):
+        major, _ = self.lookup("app:3", [
+            (has("app:4", "{{json .Image}}"), self.image_json("24.04")),
+            (has("app:4"), (0, "sha256:4", "")),
+            (has("app:5"), self.NOT_FOUND),
+        ])
+        self.assertEqual(major, "4")
+
+    def test_none_published(self):
+        self.assertEqual(self.lookup("app:3", [(has("imagetools"), self.NOT_FOUND)])[0], "")
+
+    def test_skips_tags_without_a_plain_version(self):
+        for image in ("app:latest", "app", "nginx:1.27-alpine", "localhost:5000/app"):
+            major, fake = self.lookup(image, [])
+            self.assertEqual((major, fake.calls), ("", []))
+
+    def test_registry_failure_is_reported_but_keeps_status(self):
+        fake = FakeDocker([
+            (has("image", "inspect"), (0, '["app@sha256:new"]', "")),
+            (has("app:3"), (0, "sha256:new", "")),
+            (has("imagetools"), (1, "", "429 Too Many Requests")),
+        ])
+        with mock.patch.object(compose, "run", fake):
+            entry = compose.check_image("web", "app:3")
+        self.assertEqual(entry["status"], "current")
+        self.assertTrue(entry["majorCheckFailed"])
 
 
 class UpdateTest(StateTestCase):

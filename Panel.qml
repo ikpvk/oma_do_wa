@@ -136,8 +136,7 @@ Panel {
         root.lastError = ""
         if (root.jobKind === "update") root.actionStatus = (parsed.restarted || []).length > 0
           ? "Pulled and restarted " + parsed.restarted.join(", ") : "Pulled images · no running services to restart"
-        else if (root.jobKind === "check") root.actionStatus = parsed.check && parsed.check.updates > 0
-          ? parsed.check.updates + " update(s) available" : "Everything is up to date"
+        else if (root.jobKind === "check") root.actionStatus = Model.checkResult(parsed.check)
         else root.actionStatus = ""
         actionStatusTimer.restart()
       } else {
@@ -369,6 +368,24 @@ Panel {
       MouseArea { id: checkHover; anchors.fill: parent; hoverEnabled: true }
       PanelToolTip {
         visible: checkHover.containsMouse
+        text: Model.checkDetail(block.project)
+        fontFamily: root.fontFamily
+      }
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      visible: text !== ""
+      width: parent.width
+      text: Model.majorSummary(block.project)
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
+
+      MouseArea { id: majorHover; anchors.fill: parent; hoverEnabled: true }
+      PanelToolTip {
+        visible: majorHover.containsMouse
         text: Model.checkDetail(block.project)
         fontFamily: root.fontFamily
       }

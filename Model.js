@@ -103,6 +103,44 @@ function ago(epochSec) {
   return Math.floor(diff / 86400) + "d ago"
 }
 
+function countImages(check, status) {
+  var images = check && check.images || []
+  var n = 0
+  for (var i = 0; i < images.length; i++) if (images[i].status === status) n++
+  return n
+}
+
+function plural(n, word) {
+  return n + " " + word + (n === 1 ? "" : "s")
+}
+
+// Outcome of a check that found no updates. Pinned images are never compared
+// with the registry, so they must not be reported as up to date.
+function noUpdatesText(check) {
+  if (check && check.errors > 0) return check.errors + " image(s) could not be checked"
+  var pinned = countImages(check, "pinned")
+  if (pinned === 0) return "All images up to date"
+  var skipped = plural(pinned, "pinned image") + " not checked"
+  return countImages(check, "current") > 0 ? "Up to date · " + skipped : skipped
+}
+
+// Newer major versions, which the update button never installs.
+function majorSummary(project) {
+  var images = project && project.check ? project.check.images || [] : []
+  var found = []
+  for (var i = 0; i < images.length; i++) {
+    if (images[i].newerMajor) found.push(images[i].service + " " + images[i].newerMajor)
+  }
+  if (found.length === 0) return ""
+  return "New major version: " + found.join(", ")
+}
+
+// Status line shown right after a check.
+function checkResult(check) {
+  if (check && check.updates > 0) return check.updates + " update(s) available"
+  return majorSummary({ check: check }) || noUpdatesText(check)
+}
+
 function checkSummary(project) {
   var check = project && project.check
   if (!check) return ""
@@ -113,8 +151,7 @@ function checkSummary(project) {
   }
   var when = " · checked " + ago(check.checkedAt)
   if (names.length > 0) return "Updates: " + names.join(", ") + when
-  if (check.errors > 0) return check.errors + " image(s) could not be checked" + when
-  return "All images up to date" + when
+  return noUpdatesText(check) + when
 }
 
 function checkDetail(project) {
@@ -123,6 +160,8 @@ function checkDetail(project) {
   for (var i = 0; i < images.length; i++) {
     var img = images[i]
     lines.push(img.service + ": " + img.status + (img.detail ? " — " + img.detail : ""))
+    if (img.newerMajor) lines.push("  " + img.newerMajor + " is out: a new major version, so read its release notes and change the tag yourself")
+    if (img.majorCheckFailed) lines.push("  Could not look for a newer major version")
   }
   return lines.join("\n")
 }

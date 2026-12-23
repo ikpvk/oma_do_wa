@@ -9,7 +9,8 @@ check per file live in $XDG_STATE_HOME/oma_do_wa/state.json.
   pick              open the desktop file chooser and watch the chosen files
   add <file>...     watch compose files
   remove <file>     stop watching a compose file
-  check <file>      compare local image digests with the registry
+  check <file>      compare local image digests with the registry and look for
+                    newer major versions
   update <file>     pull new images and recreate changed containers
 """
 
@@ -28,6 +29,8 @@ STATE_DIR = os.path.join(
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 SIZES_FILE = os.path.join(STATE_DIR, "sizes.json")
 REGISTRY_TIMEOUT_SEC = 30
+# How many major versions ahead of the current tag to look for.
+MAX_MAJOR_STEPS = 10
 # `docker ps --size` walks every container's writable layer, so its result is
 # reused for this long instead of being recomputed on every refresh.
 SIZES_MAX_AGE_SEC = 60
@@ -373,6 +376,64 @@ def local_digests(image):
     return [d.split("@", 1)[-1] for d in json.loads(out.strip() or "[]")]
 
 
+PLAIN_VERSION_TAG = re.compile(r"(v?)(\d+)(?:\.\d+)*")
+
+
+def tag_version(image, tag):
+    """Exact version behind a major tag ("v4" → "v4.0.1"), else the tag."""
+    try:
+        code, out, _ = run(
+            ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}"],
+            timeout=REGISTRY_TIMEOUT_SEC,
+        )
+        info = json.loads(out) if code == 0 else {}
+        # Multi-platform images give {"linux/amd64": {...}, ...}.
+        if "config" not in info:
+            info = next(iter(info.values()), {})
+        config = info.get("config") or {}
+        short, _ = image_version(image, config.get("Labels"), config.get("Env"))
+    except (ValueError, AttributeError, subprocess.TimeoutExpired):
+        return tag
+    # A label inherited from a base image won't agree with the tag.
+    return short if refines(short, tag) else tag
+
+
+def tag_exists(image):
+    try:
+        remote_digest(image)
+    except RuntimeError as e:
+        if "not found" in str(e).lower():
+            return False
+        raise
+    return True
+
+
+def newer_major(image):
+    """Newest major version published after the image's tag, or "".
+
+    Tries the next major tags in turn (v3 → v4, v5, ...) until one is missing.
+    Only plain version tags are tried: "latest" has no next version, and in a
+    tag like "14-vectorchord0.4.3" the suffix changes along with the number.
+    """
+    tag = image_tag(image)
+    m = PLAIN_VERSION_TAG.fullmatch(tag)
+    if not m:
+        return ""
+    repo = image[: -len(tag)]
+    candidates = [m.group(1) + str(int(m.group(2)) + step) for step in range(1, MAX_MAJOR_STEPS + 1)]
+    found = ""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # Two at a time, so finding one new major and the end takes one round.
+        for i in range(0, len(candidates), 2):
+            pair = candidates[i:i + 2]
+            exists = list(pool.map(lambda tag: tag_exists(repo + tag), pair))
+            for tag, there in zip(pair, exists):
+                if not there:
+                    return tag_version(repo + found, found) if found else ""
+                found = tag
+    return tag_version(repo + found, found) if found else ""
+
+
 def check_image(service, image):
     entry = {"service": service, "image": image, "status": "current", "detail": ""}
     if "@sha256:" in image:
@@ -382,13 +443,22 @@ def check_image(service, image):
     if local is None:
         entry.update(status="update", detail="Not pulled yet")
         return entry
+    # Each registry lookup takes seconds, so the two questions run side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        remote = pool.submit(remote_digest, image)
+        major = pool.submit(newer_major, image)
     try:
-        remote = remote_digest(image)
+        if remote.result() not in local:
+            entry.update(status="update", detail="New image available")
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         entry.update(status="error", detail=str(e))
-        return entry
-    if remote not in local:
-        entry.update(status="update", detail="New image available")
+    # Information only: `update` pulls the tag in the compose file, so it never
+    # crosses a major version.
+    try:
+        if major.result():
+            entry["newerMajor"] = major.result()
+    except (RuntimeError, subprocess.TimeoutExpired):
+        entry["majorCheckFailed"] = True
     return entry
 
 

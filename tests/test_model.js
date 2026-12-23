@@ -92,6 +92,30 @@ test("checkSummary and checkDetail", () => {
   assert.equal(Model.checkSummary({}), "")
 })
 
+test("pinned images are not called up to date", () => {
+  const now = Math.floor(Date.now() / 1000)
+  const pinned = { service: "db", status: "pinned", detail: "Pinned to a digest" }
+  const current = { service: "web", status: "current", detail: "" }
+  const summary = images => Model.checkSummary({ check: { checkedAt: now, errors: 0, images } })
+  assert.equal(summary([current, pinned, pinned]), "Up to date · 2 pinned images not checked · checked just now")
+  assert.equal(summary([pinned]), "1 pinned image not checked · checked just now")
+})
+
+test("new major versions are reported without counting as updates", () => {
+  const check = { updates: 0, errors: 0, images: [
+    { service: "web", status: "current", detail: "", newerMajor: "v4.0.1" },
+    { service: "api", status: "current", detail: "", majorCheckFailed: true },
+  ] }
+  assert.equal(Model.majorSummary({ check }), "New major version: web v4.0.1")
+  assert.equal(Model.checkResult(check), "New major version: web v4.0.1")
+  assert.equal(Model.updatesFor({ check }), 0)
+  assert.match(Model.checkDetail({ check }), /v4\.0\.1 is out/)
+  assert.match(Model.checkDetail({ check }), /Could not look for a newer major version/)
+  assert.equal(Model.majorSummary({}), "")
+  assert.equal(Model.checkResult({ updates: 2, images: [] }), "2 update(s) available")
+  assert.equal(Model.checkResult({ updates: 0, errors: 1, images: [] }), "1 image(s) could not be checked")
+})
+
 test("parseJson", () => {
   assert.equal(Model.parseJson('{"ok": true}').ok, true)
   assert.equal(Model.parseJson("").ok, undefined)
